@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+sqlalchemy
+pydantic-settings
+python-multipart
+PyJWT
+cryptography
+paho-mqtt
+aiocoap
+requests
+pytest

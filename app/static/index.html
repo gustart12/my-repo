@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Home Security Gateway</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #f7f9fc; color: #1a1a1a; }
+    h1 { margin-bottom: 8px; }
+    p.muted { color: #475569; margin-top: 0; }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .card { background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); flex: 1; min-width: 260px; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; max-height: 280px; overflow: auto; }
+    button { border: 0; background: #2563eb; color: white; padding: 8px 14px; border-radius: 6px; cursor: pointer; }
+    button.secondary { background: #475569; }
+    input { width: 100%; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 8px; box-sizing: border-box; }
+    .status { font-size: 13px; color: #334155; }
+    .alerts-new {
+      animation: alertsFlash 1.2s ease-in-out 2;
+      box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.45), 0 1px 4px rgba(0,0,0,0.08);
+    }
+    @keyframes alertsFlash {
+      0% { background-color: #fff; }
+      50% { background-color: #fee2e2; }
+      100% { background-color: #fff; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Smart Home Security Gateway</h1>
+  <p class="muted">Log in as admin, then load devices, alerts, policies, and logs.</p>
+
+  <div class="row">
+    <div class="card" style="max-width: 420px;">
+      <h3>Admin Login</h3>
+      <input id="username" placeholder="Admin username" value="admin" />
+      <input id="password" placeholder="Admin password" type="password" />
+      <button onclick="login()">Login</button>
+      <button class="secondary" onclick="logout()">Logout</button>
+      <div class="status" id="authStatus">Not logged in</div>
+    </div>
+
+    <div class="card" style="max-width: 420px;">
+      <h3>Add Device</h3>
+      <input id="newDeviceId" placeholder="Device ID (e.g. light-001)" />
+      <input id="newDeviceName" placeholder="Device Name" />
+      <input id="newDeviceProtocol" placeholder="Protocol: mqtt / coap / http" value="mqtt" />
+      <button onclick="addDevice()">Add Device</button>
+      <input id="deleteDeviceId" placeholder="Device ID to delete" />
+      <button class="secondary" onclick="deleteDevice()">Delete Device</button>
+      <button class="secondary" onclick="copyDeviceToken()">Copy Token</button>
+      <input id="lastDeviceToken" placeholder="Latest device token appears here" readonly />
+      <div class="status" id="deviceStatus">Waiting for input</div>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:16px;">
+    <div class="card"><h3>Devices</h3><button onclick="load('/api/devices','devices')">Refresh</button><pre id="devices">[]</pre></div>
+    <div class="card" id="alertsCard"><h3>Alerts</h3><button onclick="load('/api/alerts','alerts')">Refresh</button><pre id="alerts">[]</pre></div>
+    <div class="card">
+      <h3>Policies</h3>
+      <button onclick="load('/api/policies','policies')">Refresh</button>
+      <pre id="policies">[]</pre>
+      <input id="policyId" placeholder="Policy ID (for update; empty means create)" />
+      <input id="policyName" placeholder="Policy Name (required for create)" />
+      <input id="policySource" placeholder="Source Device ID" />
+      <input id="policyTarget" placeholder="Target Device ID" />
+      <input id="policyAction" placeholder="Action: allow / deny" value="deny" />
+      <input id="policyWindow" placeholder="Time Window, e.g. Mon,Tue 08:00-18:00" value="Mon,Tue,Wed,Thu,Fri,Sat,Sun 00:00-23:59" />
+      <input id="policyEnabled" placeholder="Enabled: true / false" value="true" />
+      <button onclick="savePolicy()">Save Policy</button>
+      <input id="deletePolicyId" placeholder="Policy ID to delete" />
+      <button class="secondary" onclick="deletePolicy()">Delete Policy</button>
+      <div class="status" id="policyStatus">Ready</div>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:16px;">
+    <div class="card" style="flex: 1 1 100%;"><h3>Logs</h3><button onclick="load('/api/logs','logs')">Refresh</button><pre id="logs">[]</pre></div>
+  </div>
+
+  <script>
+    const AUTO_REFRESH_MS = 5000;
+    let alertsRefreshTimer = null;
+    let lastAlertsCount = null;
+
+    function getToken() {
+      return localStorage.getItem('gateway_admin_token') || '';
+    }
+
+    function setStatus(text) {
+      document.getElementById('authStatus').textContent = text;
+    }
+
+    async function login() {
+      const username = document.getElementById('username').value.trim();
+      const password = document.getElementById('password').value;
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Login failed');
+        localStorage.setItem('gateway_admin_token', data.access_token);
+        setStatus('Logged in');
+        await refreshAll();
+        startAlertsAutoRefresh();
+      } catch (e) {
+        setStatus(`Login failed: ${e.message || e}`);
+      }
+    }
+
+    function logout() {
+      localStorage.removeItem('gateway_admin_token');
+      setStatus('Logged out');
+      stopAlertsAutoRefresh();
+    }
+
+    async function copyDeviceToken() {
+      const value = document.getElementById('lastDeviceToken').value.trim();
+      if (!value) {
+        document.getElementById('deviceStatus').textContent = 'No token to copy yet';
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(value);
+        document.getElementById('deviceStatus').textContent = 'Token copied';
+      } catch (_e) {
+        document.getElementById('deviceStatus').textContent = 'Copy failed, please copy manually';
+      }
+    }
+
+    async function load(url, elementId) {
+      try {
+        const token = getToken();
+        if (!token) {
+          document.getElementById(elementId).textContent = 'Please login first';
+          return;
+        }
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        document.getElementById(elementId).textContent = JSON.stringify(data, null, 2);
+        if (elementId === 'alerts' && Array.isArray(data)) {
+          onAlertsLoaded(data.length);
+        }
+      } catch (e) {
+        document.getElementById(elementId).textContent = `Load failed: ${e.message || e}`;
+      }
+    }
+
+    function onAlertsLoaded(currentCount) {
+      if (lastAlertsCount !== null && currentCount > lastAlertsCount) {
+        const card = document.getElementById('alertsCard');
+        card.classList.remove('alerts-new');
+        // Reflow to allow repeated highlight animation.
+        void card.offsetWidth;
+        card.classList.add('alerts-new');
+      }
+      lastAlertsCount = currentCount;
+    }
+
+    function startAlertsAutoRefresh() {
+      if (alertsRefreshTimer) return;
+      alertsRefreshTimer = setInterval(async () => {
+        if (!getToken()) return;
+        await load('/api/alerts', 'alerts');
+      }, AUTO_REFRESH_MS);
+    }
+
+    function stopAlertsAutoRefresh() {
+      if (!alertsRefreshTimer) return;
+      clearInterval(alertsRefreshTimer);
+      alertsRefreshTimer = null;
+      lastAlertsCount = null;
+    }
+
+    async function addDevice() {
+      const token = getToken();
+      if (!token) {
+        document.getElementById('deviceStatus').textContent = 'Please login first';
+        return;
+      }
+
+      const device_id = document.getElementById('newDeviceId').value.trim();
+      const name = document.getElementById('newDeviceName').value.trim();
+      const protocol = document.getElementById('newDeviceProtocol').value.trim().toLowerCase();
+
+      if (!device_id || !name || !protocol) {
+        document.getElementById('deviceStatus').textContent = 'Device ID / Name / Protocol are required';
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/devices/register', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ device_id, name, protocol }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        document.getElementById('deviceStatus').textContent = `Added: ${device_id}; token issued`;
+        document.getElementById('lastDeviceToken').value = data.token || '';
+        document.getElementById('newDeviceId').value = '';
+        document.getElementById('newDeviceName').value = '';
+        await load('/api/devices', 'devices');
+      } catch (e) {
+        document.getElementById('deviceStatus').textContent = `Add failed: ${e.message || e}`;
+      }
+    }
+
+    async function deleteDevice() {
+      const token = getToken();
+      if (!token) {
+        document.getElementById('deviceStatus').textContent = 'Please login first';
+        return;
+      }
+
+      const deviceId = document.getElementById('deleteDeviceId').value.trim();
+      if (!deviceId) {
+        document.getElementById('deviceStatus').textContent = 'Device ID is required for delete';
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        document.getElementById('deviceStatus').textContent = `Deleted: ${deviceId}`;
+        document.getElementById('deleteDeviceId').value = '';
+        await load('/api/devices', 'devices');
+      } catch (e) {
+        document.getElementById('deviceStatus').textContent = `Delete failed: ${e.message || e}`;
+      }
+    }
+
+
+
+    function parseBool(value) {
+      return String(value).toLowerCase() === 'true';
+    }
+
+    async function savePolicy() {
+      const token = getToken();
+      if (!token) {
+        document.getElementById('policyStatus').textContent = 'Please login first';
+        return;
+      }
+
+      const policyId = document.getElementById('policyId').value.trim();
+      const name = document.getElementById('policyName').value.trim();
+      const source_device_id = document.getElementById('policySource').value.trim();
+      const target_device_id = document.getElementById('policyTarget').value.trim();
+      const action = document.getElementById('policyAction').value.trim().toLowerCase();
+      const time_window = document.getElementById('policyWindow').value.trim() || null;
+      const enabled = parseBool(document.getElementById('policyEnabled').value.trim());
+
+      try {
+        let res;
+        if (policyId) {
+          res = await fetch(`/api/policies/${policyId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action, time_window, enabled }),
+          });
+        } else {
+          if (!name || !source_device_id || !target_device_id) {
+            document.getElementById('policyStatus').textContent = 'Name/source/target are required for create';
+            return;
+          }
+          res = await fetch('/api/policies', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ name, source_device_id, target_device_id, action, time_window, enabled }),
+          });
+        }
+
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        document.getElementById('policyStatus').textContent = policyId ? `Updated policy #${policyId}` : `Created policy ${name}`;
+        await load('/api/policies', 'policies');
+      } catch (e) {
+        document.getElementById('policyStatus').textContent = `Save failed: ${e.message || e}`;
+      }
+    }
+
+    async function deletePolicy() {
+      const token = getToken();
+      if (!token) {
+        document.getElementById('policyStatus').textContent = 'Please login first';
+        return;
+      }
+
+      const policyId = document.getElementById('deletePolicyId').value.trim();
+      if (!policyId) {
+        document.getElementById('policyStatus').textContent = 'Policy ID is required for delete';
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/policies/${encodeURIComponent(policyId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        document.getElementById('policyStatus').textContent = `Deleted policy #${policyId}`;
+        document.getElementById('deletePolicyId').value = '';
+        await load('/api/policies', 'policies');
+      } catch (e) {
+        document.getElementById('policyStatus').textContent = `Delete failed: ${e.message || e}`;
+      }
+    }
+
+    async function refreshAll() {
+      await load('/api/devices', 'devices');
+      await load('/api/alerts', 'alerts');
+      await load('/api/policies', 'policies');
+      await load('/api/logs', 'logs');
+    }
+
+    if (getToken()) {
+      setStatus('Logged in (cached token)');
+      refreshAll();
+      startAlertsAutoRefresh();
+    }
+  </script>
+</body>
+</html>

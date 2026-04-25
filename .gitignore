@@ -1,0 +1,17 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# Local runtime config/secrets
+.env
+
+# Local certificates and keys
+certs/*.pem
+
+# Local sqlite databases
+*.db
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
