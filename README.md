@@ -104,13 +104,62 @@ chmod +x scripts/rpi_postcheck.sh
 ./scripts/rpi_postcheck.sh https://127.0.0.1:8000
 ```
 
-## 测试
+## 测试（分层执行）
 
-若已安装 pytest，可运行：
+建议按“单元 -> 功能 -> 集成 -> 性能 -> 验收”顺序执行。
+
+### 1) 单元测试（Unit）
 
 ```bash
-python -m pytest -q
+python -m pytest -q tests/test_api.py
 ```
+
+### 2) 功能测试（Functional）
+
+HTTP 场景：
+
+```bash
+python tests/scripts/run_functional_tests.py
+```
+
+HTTPS 场景（示例）：
+
+```bash
+BASE_URL=https://127.0.0.1:8000 REQUESTS_CA_BUNDLE=./certs/server.cert.pem ADMIN_USER=admin ADMIN_PASS=admin python tests/scripts/run_functional_tests.py
+```
+
+前端告警自动刷新验证：
+
+```bash
+python tests/scripts/test_alert_refresh.py --base-url https://127.0.0.1:8000 --admin-username admin --admin-password admin
+```
+
+### 3) 集成测试（Integration）
+
+```bash
+python tests/scripts/run_integration_tests.py
+```
+
+### 4) 性能测试（Performance）
+
+```bash
+python tests/scripts/run_performance_tests.py
+```
+
+### 5) 验收测试（Acceptance）
+
+```bash
+python tests/scripts/run_acceptance_tests.py
+```
+
+### 6) 树莓派场景补充脚本（Linux）
+
+```bash
+tests/scripts/resource_monitor.sh
+tests/scripts/attack_simulation.sh
+```
+
+> 完整测试计划与阶段结果见 `tests/TEST_REPORT.md`。
 
 ## 免责声明
 

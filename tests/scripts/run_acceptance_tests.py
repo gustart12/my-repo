@@ -6,7 +6,7 @@ from pathlib import Path
 
 import requests
 
-BASE_URL = os.getenv("BASE_URL", "https://127.0.0.1:8000")
+BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000")
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASS = os.getenv("ADMIN_PASS", "admin")
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "45"))
@@ -46,6 +46,34 @@ def main() -> None:
     dev_token = reg.json()["token"]
     dev_auth = req("POST", "/api/devices/authenticate", json={"device_id": did, "token": dev_token})
     dev_auth.raise_for_status()
+    ingest = req(
+        "POST",
+        "/api/events/ingest",
+        headers=headers,
+        json={
+            "device_id": did,
+            "protocol": "http",
+            "payload": "nmap acceptance check",
+            "source_ip": "10.0.0.88",
+            "http_path": "/acceptance",
+            "http_method": "POST",
+        },
+    )
+    ingest.raise_for_status()
+    assert ingest.json().get("alert_count", 0) >= 1
+
+    policies = req("GET", "/api/policies", headers=headers)
+    policies.raise_for_status()
+    assert isinstance(policies.json(), list)
+    devices = req("GET", "/api/devices", headers=headers)
+    devices.raise_for_status()
+    assert any(d.get("device_id") == did for d in devices.json())
+    alerts = req("GET", "/api/alerts", headers=headers)
+    alerts.raise_for_status()
+    assert isinstance(alerts.json(), list)
+    logs = req("GET", "/api/logs", headers=headers)
+    logs.raise_for_status()
+    assert isinstance(logs.json(), list)
 
     print("[AT-05] frontend static capability checks")
     frontend = Path("app/static/index.html").read_text(encoding="utf-8")

@@ -1,64 +1,138 @@
-# Gateway Test Plan and Scripts
+# 智能家居安全网关测试计划（TEST_PLAN）
 
-## Scope Mapping
+## 1. 测试目标与总体思路
 
-### Existing API regression
-- Device authentication: `tests/test_api.py::test_device_auth_success_and_failure`
-- Protocol adaptation + IDS trigger: `tests/test_api.py::test_protocol_normalization_and_ids_alerts`
-- Policy access decision: `tests/test_api.py::test_policy_access_control`
-- TLS status endpoint: `tests/test_api.py::test_tls_status_endpoint`
+为验证智能家居安全网关系统的正确性、稳定性与可部署性，测试工作采用分层测试策略：先进行单元测试验证关键算法与核心服务逻辑，再进行功能测试验证业务闭环，随后通过集成测试验证模块间协同，最终使用性能测试和验收测试评估系统在真实场景下的运行能力与交付可行性。
 
-### New/changed features to validate
-- Device delete API: `DELETE /api/devices/{device_id}`
-- Policy delete API: `DELETE /api/policies/{policy_id}`
-- Frontend alerts auto refresh (setInterval polling): `app/static/index.html`
-- HTTPS + mkcert test path (`REQUESTS_CA_BUNDLE` / auto CA fallback in scripts)
-- Mail alert disabled by design (`app/services/notifier.py`)
+测试覆盖范围包括：设备统一认证、协议适配、策略管理、轻量 IDS、TLS 状态管理、前端告警展示与自动刷新等核心能力。
 
-### Script coverage
-- Functional API flow: `tests/scripts/run_functional_tests.py`
-- Attack + alerts refresh verification: `tests/scripts/test_alert_refresh.py`
-- IDS attack simulation (LAN tool required): `tests/scripts/attack_simulation.sh`
-- Raspberry Pi resource monitor: `tests/scripts/resource_monitor.sh`
-- Raspberry Pi post-deployment health check: `scripts/rpi_postcheck.sh`
+---
 
-## Run
+## 2. 单元测试计划（Unit Test）
+
+### （1）测试目标
+验证各核心模块在独立条件下的逻辑正确性，确保基础函数行为符合设计预期。
+
+### （2）测试对象
+1. 认证模块：`app/services/auth.py`（设备注册、设备认证、设备删除逻辑）
+2. 协议适配模块：`app/services/protocol_adapter.py`（多协议标准化）
+3. IDS 模块：`app/services/ids.py`（关键字检测、流量阈值判定）
+4. 策略模块：`app/services/policy.py`（创建、命中判定、删除）
+5. TLS 模块：`app/services/security_comm.py`（TLS 状态返回逻辑）
+
+### （3）关键测试点
+1. 合法设备 token 认证成功，伪造 token 返回失败
+2. 协议输入（mqtt/coap/http）统一结构输出一致
+3. 可疑关键字 payload 能触发 high 级告警
+4. 策略 allow/deny 在时间窗口内外判定正确
+5. TLS 证书/密钥存在与缺失时状态字段正确
+
+### （4）实施方式
+基于 `pytest`，使用独立测试数据库（如 `test_gateway.db`）执行；每个用例独立构造数据并清理，避免相互污染。
+
+---
+
+## 3. 功能测试计划（Functional Test）
+
+### （1）测试目标
+验证系统按需求完成业务流程，确保“可用、可操作、可展示”。
+
+### （2）核心流程用例
+1. 管理员登录并获取 JWT
+2. 设备新增 -> 返回 token 与证书信息
+3. 设备认证（成功/失败）
+4. 事件上报 -> 协议标准化 -> IDS 告警触发
+5. 策略新增、修改、删除
+6. 访问控制检查（allowed 结果符合策略）
+7. 查看 Alerts、Logs、Policies、Devices 列表
+8. 前端 Alerts 自动刷新与新告警高亮
+
+### （3）整体预期结果
+所有流程返回状态码符合 REST 约定（200/401/404 等），数据库状态与页面显示一致；告警产生后可在前端自动更新显示；删除设备/策略后列表不可再查询到对应记录。
+
+---
+
+## 4. 集成测试计划（Integration Test）
+
+### （1）测试目标
+验证模块之间接口契合度与端到端协同能力。
+
+### （2）关键集成链路
+1. 认证链路：登录 -> 设备注册 -> 设备认证 -> 接口访问
+2. 检测链路：事件接入 -> 协议适配 -> IDS 分析 -> 事件入库 -> 告警展示
+3. 策略链路：策略增改删 -> 访问检查 -> 执行结果返回
+4. 安全链路：HTTPS 启动 -> TLS 状态检查 -> 客户端证书校验
+5. 前后端链路：前端操作按钮 -> API 调用 -> 状态文本与列表刷新
+
+### （3）风险点与关注项
+1. 异步启动顺序（MQTT/CoAP 初始化）对接口可用性的影响
+2. 数据一致性（删除设备时联动清理策略/统计）
+3. HTTPS 环境下脚本证书信任问题（`REQUESTS_CA_BUNDLE`）
+
+---
+
+## 5. 性能测试计划（Performance Test）
+
+### （1）测试目标
+评估网关在边缘设备与局域网场景下的吞吐能力、响应时延与资源占用。
+
+### （2）指标设计
+1. 接口平均响应时间、P95/P99 延迟
+2. 每秒请求处理数（RPS）
+3. 告警触发延迟（事件提交到告警可见）
+4. CPU/内存占用（尤其树莓派）
+5. 长时间运行稳定性（如 24h 不崩溃）
+
+### （3）测试场景
+1. 并发登录与设备注册
+2. 高频事件上报（正常流量 + 可疑流量混合）
+3. 策略查询与告警查询并发读取
+4. 长稳测试与资源监控联动（`tests/scripts/resource_monitor.sh`）
+
+---
+
+## 6. 验收测试计划（Acceptance Test）
+
+### （1）测试目标
+从“客户可交付”角度验证系统是否满足课题目标和演示需求。
+
+### （2）验收项
+1. 系统可部署启动（本地与树莓派）
+2. 管理员登录与设备统一认证可用
+3. 多协议事件接入并完成标准化
+4. IDS 能识别典型攻击特征并记录告警
+5. 策略增删改查与访问控制结果正确
+6. Web 界面能实时展示设备、告警、日志、策略
+7. HTTPS 可用，TLS 状态可查询
+8. 邮件告警已关闭、其余通道行为符合配置预期
+
+### （3）验收输出
+最终测试报告（通过项、问题项、改进项）。
+
+---
+
+## 7. 推荐执行顺序（脚本落地）
+
 ```bash
-# 1) API regression (local test DB)
-pytest -q tests/test_api.py
+# 1) 单元测试
+python -m pytest -q tests/test_api.py
 
-# 2) Functional flow over HTTPS (service must be running)
-# Windows PowerShell example:
-$env:BASE_URL="https://127.0.0.1:8000"
-$env:ADMIN_USER="admin"
-$env:ADMIN_PASS="admin"
-$env:REQUEST_TIMEOUT="45"
+# 2) 功能测试
 python tests/scripts/run_functional_tests.py
-
-# 3) Attack trigger + frontend alerts refresh check
-$env:GATEWAY_ADMIN_USERNAME="admin"
-$env:GATEWAY_ADMIN_PASSWORD="admin"
 python tests/scripts/test_alert_refresh.py --base-url https://127.0.0.1:8000
 
-# 4) Optional: real LAN attack simulation (requires nmap/hping3)
-chmod +x tests/scripts/attack_simulation.sh
-ADMIN_JWT=<admin_token> ./tests/scripts/attack_simulation.sh
+# 3) 集成测试
+python tests/scripts/run_integration_tests.py
 
-# 5) Optional: resource monitor during stress test
-chmod +x tests/scripts/resource_monitor.sh
-./tests/scripts/resource_monitor.sh
+# 4) 性能测试
+python tests/scripts/run_performance_tests.py
 
-# 6) Raspberry Pi post-deployment checks
-sed -i 's/\r$//' scripts/rpi_postcheck.sh
-chmod +x scripts/rpi_postcheck.sh
-./scripts/rpi_postcheck.sh
+# 5) 验收测试
+python tests/scripts/run_acceptance_tests.py
 ```
 
-## Acceptance Criteria
-- Auth path: legal device auth `200`, illegal auth `401`
-- Ingest path: normalized payload returned, IDS can generate alerts
-- TLS status path: `tls_enabled=true`, `cert_exists=true`, `key_exists=true` in HTTPS run
-- Device delete path: deletion returns `200`, device no longer appears in `/api/devices`
-- Policy delete path: deletion returns `200`, policy no longer appears in `/api/policies`
-- Frontend alerts: auto polling exists and alert list can update without manual refresh
-- Raspberry Pi deployment: service active + port 8000 listening + `/health` and `/docs` reachable
+---
+
+## 8. 小结
+
+本项目测试计划采用分层覆盖与场景验证相结合的方法，既保证模块级正确性，也验证系统级协同能力与工程可交付性。通过单元、功能、集成、性能和验收五类测试，可系统评估安全网关在身份认证、协议治理、威胁检测、策略控制和可视化管理方面的实现效果，为论文结论提供可复现、可量化的实验依据。

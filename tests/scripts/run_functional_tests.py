@@ -22,6 +22,11 @@ def req(method: str, path: str, **kwargs):
     return r
 
 
+def expect_status(resp: requests.Response, expected: int, hint: str) -> None:
+    if resp.status_code != expected:
+        raise RuntimeError(f"{hint}: expected {expected}, got {resp.status_code}, body={resp.text}")
+
+
 def main():
     suffix = str(int(time.time()))
     print("[TC-01/02] Device auth tests")
@@ -37,6 +42,8 @@ def main():
 
     ok = req("POST", "/api/devices/authenticate", json={"device_id": device_id, "token": device_token})
     bad = req("POST", "/api/devices/authenticate", json={"device_id": "unknown", "token": "fake"})
+    expect_status(ok, 200, "TC-01 legal device auth")
+    expect_status(bad, 401, "TC-02 illegal device auth")
     print("legal device auth status:", ok.status_code)
     print("illegal device auth status:", bad.status_code)
 
@@ -54,6 +61,9 @@ def main():
         },
     )
     ingest.raise_for_status()
+    normalized = ingest.json().get("normalized", {})
+    if normalized.get("protocol") != "mqtt":
+        raise RuntimeError(f"TC-03 protocol normalize failed: {normalized}")
     print(json.dumps(ingest.json(), ensure_ascii=False, indent=2))
 
     print("[TC-04] TLS status check")
@@ -78,14 +88,61 @@ def main():
     ).raise_for_status()
     check = req("POST", "/api/access/check", headers=headers, json={"source_device_id": device_id, "target_device_id": "cam-9"})
     check.raise_for_status()
+    if check.json().get("allowed") is not False:
+        raise RuntimeError(f"TC-06 policy deny check failed: {check.text}")
     print(json.dumps(check.json(), ensure_ascii=False, indent=2))
 
-    print("[TC-07] Device delete check")
-    delete_device = req("DELETE", f"/api/devices/{device_id}", headers=headers)
-    delete_device.raise_for_status()
-    print(json.dumps(delete_device.json(), ensure_ascii=False, indent=2))
+    print("[TC-05] Policy update check")
+    created_update_policy = req(
+        "POST",
+        "/api/policies",
+        headers=headers,
+        json={
+            "name": f"update-policy-{suffix}",
+            "source_device_id": device_id,
+            "target_device_id": "sensor-1",
+            "action": "allow",
+            "time_window": "Mon,Tue,Wed,Thu,Fri,Sat,Sun 00:00-23:59",
+            "enabled": True,
+        },
+    )
+    created_update_policy.raise_for_status()
+    update_pid = created_update_policy.json()["id"]
+    updated = req(
+        "PUT",
+        f"/api/policies/{update_pid}",
+        headers=headers,
+        json={
+            "name": f"update-policy-{suffix}",
+            "source_device_id": device_id,
+            "target_device_id": "sensor-1",
+            "action": "deny",
+            "time_window": "Mon,Tue,Wed,Thu,Fri,Sat,Sun 00:00-23:59",
+            "enabled": True,
+        },
+    )
+    updated.raise_for_status()
+    if updated.json().get("action") != "deny":
+        raise RuntimeError(f"TC-05 policy update failed: {updated.text}")
 
-    print("[TC-08] Policy delete check")
+    print("[TC-07] Device list / Alerts / Logs checks")
+    devices = req("GET", "/api/devices", headers=headers)
+    devices.raise_for_status()
+    if not any(d.get("device_id") == device_id for d in devices.json()):
+        raise RuntimeError("TC-07 device not found in /api/devices list")
+
+    alerts = req("GET", "/api/alerts", headers=headers)
+    alerts.raise_for_status()
+    if not isinstance(alerts.json(), list):
+        raise RuntimeError("TC-07 /api/alerts response is not list")
+
+    logs = req("GET", "/api/logs", headers=headers)
+    logs.raise_for_status()
+    if not isinstance(logs.json(), list):
+        raise RuntimeError("TC-07 /api/logs response is not list")
+
+    print("[TC-08] Policy delete checks")
+    req("DELETE", f"/api/policies/{update_pid}", headers=headers).raise_for_status()
     created_policy = req(
         "POST",
         "/api/policies",
@@ -104,6 +161,11 @@ def main():
     delete_policy = req("DELETE", f"/api/policies/{pid}", headers=headers)
     delete_policy.raise_for_status()
     print(json.dumps(delete_policy.json(), ensure_ascii=False, indent=2))
+
+    print("[TC-09] Device delete check")
+    delete_device = req("DELETE", f"/api/devices/{device_id}", headers=headers)
+    delete_device.raise_for_status()
+    print(json.dumps(delete_device.json(), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

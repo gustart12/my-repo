@@ -30,6 +30,14 @@ def _latency_ms(fn) -> float:
     return (time.perf_counter() - t0) * 1000
 
 
+def _benchmark(path: str, rounds: int, headers: dict | None = None) -> tuple[list[float], float]:
+    t0 = time.perf_counter()
+    latencies = [_latency_ms(lambda: req("GET", path, headers=headers).raise_for_status()) for _ in range(rounds)]
+    elapsed = time.perf_counter() - t0
+    rps = rounds / elapsed if elapsed > 0 else 0.0
+    return latencies, rps
+
+
 def main() -> None:
     login = req("POST", "/api/admin/login", json={"username": ADMIN_USER, "password": ADMIN_PASS})
     login.raise_for_status()
@@ -38,20 +46,57 @@ def main() -> None:
 
     print(f"Running performance sampling, rounds={ROUNDS}")
 
-    health_lat = [_latency_ms(lambda: req("GET", "/health").raise_for_status()) for _ in range(ROUNDS)]
-    devices_lat = [_latency_ms(lambda: req("GET", "/api/devices", headers=headers).raise_for_status()) for _ in range(ROUNDS)]
-    alerts_lat = [_latency_ms(lambda: req("GET", "/api/alerts", headers=headers).raise_for_status()) for _ in range(ROUNDS)]
+    health_lat, health_rps = _benchmark("/health", ROUNDS)
+    devices_lat, devices_rps = _benchmark("/api/devices", ROUNDS, headers=headers)
+    alerts_lat, alerts_rps = _benchmark("/api/alerts", ROUNDS, headers=headers)
 
-    def summary(name: str, data: list[float]) -> None:
+    def summary(name: str, data: list[float], rps: float) -> None:
         p95 = sorted(data)[max(0, int(len(data) * 0.95) - 1)]
+        p99 = sorted(data)[max(0, int(len(data) * 0.99) - 1)]
         print(
             f"{name}: avg={statistics.mean(data):.2f}ms "
-            f"p95={p95:.2f}ms max={max(data):.2f}ms"
+            f"p95={p95:.2f}ms p99={p99:.2f}ms max={max(data):.2f}ms "
+            f"rps={rps:.2f}"
         )
 
-    summary("GET /health", health_lat)
-    summary("GET /api/devices", devices_lat)
-    summary("GET /api/alerts", alerts_lat)
+    summary("GET /health", health_lat, health_rps)
+    summary("GET /api/devices", devices_lat, devices_rps)
+    summary("GET /api/alerts", alerts_lat, alerts_rps)
+
+    # Alert visibility latency: from ingest to alert list growth
+    suffix = str(int(time.time()))
+    did = f"perf-device-{suffix}"
+    reg = req("POST", "/api/devices/register", headers=headers, json={"device_id": did, "name": "perf", "protocol": "http"})
+    reg.raise_for_status()
+    before = req("GET", "/api/alerts", headers=headers)
+    before.raise_for_status()
+    before_count = len(before.json())
+    t_ingest = time.perf_counter()
+    ingest = req(
+        "POST",
+        "/api/events/ingest",
+        headers=headers,
+        json={
+            "device_id": did,
+            "protocol": "http",
+            "payload": "nmap perf sample",
+            "source_ip": "10.0.0.200",
+            "http_path": "/perf",
+            "http_method": "POST",
+        },
+    )
+    ingest.raise_for_status()
+    visible_latency_ms = -1.0
+    for _ in range(10):
+        current = req("GET", "/api/alerts", headers=headers)
+        current.raise_for_status()
+        if len(current.json()) > before_count:
+            visible_latency_ms = (time.perf_counter() - t_ingest) * 1000
+            break
+        time.sleep(0.2)
+    print(f"Alert visibility latency: {visible_latency_ms:.2f}ms")
+
+    req("DELETE", f"/api/devices/{did}", headers=headers).raise_for_status()
     print("Performance sampling completed.")
 
 
